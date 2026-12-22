@@ -1,0 +1,6 @@
+{
+  "disableAllHooks": true,
+  "allowManagedHooksOnly": true,
+  "allowManagedMcpServersOnly": true,
+  "allowedMcpServers": []
+}
