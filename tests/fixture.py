@@ -49,7 +49,7 @@ def project(root):
     return p, shas
 
 
-def merged(root):
+def merged(root, subject="Merge pull request #{0} from dev/{1}\n\n{2}"):
     """The same bug on a project that merges: 2 is a two-commit branch, 4 its fix, both landed by merge commits."""
     p = Project(root)
     p.commit("start", "2026-10-20", app__sum_py=GOOD)
@@ -57,10 +57,9 @@ def merged(root):
     p.commit("pages", "2026-11-02", app__pages_py=PAGES)
     head = p.commit("a header above it", "2026-11-03", app__pages_py="# pages\n\n" + PAGES)
     p.run("switch", "-q", "main")
-    p.run("merge", "-q", "--no-ff", "two", "-m", "Merge pull request #2 from dev/two\n\nAdd pages", day="2026-11-04")
+    p.run("merge", "-q", "--no-ff", "two", "-m", subject.format(2, "two", "Add pages"), day="2026-11-04")
     p.run("switch", "-q", "-c", "four")
     p.commit("count", "2026-11-19", app__pages_py="# pages\n\n" + FIXED)
     p.run("switch", "-q", "main")
-    p.run("merge", "-q", "--no-ff", "four", "-m", "Merge pull request #4 from dev/four\n\nFix the last page",
-          day="2026-11-20")
+    p.run("merge", "-q", "--no-ff", "four", "-m", subject.format(4, "four", "Fix the last page"), day="2026-11-20")
     return p, head

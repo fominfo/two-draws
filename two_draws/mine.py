@@ -1,13 +1,13 @@
 """The miner: pull requests whose bug was fixed by a later pull request, read from local clones alone (SZZ).
 
-    python -m two_draws.mine REPOS_FILE CLONES_DIR --out candidates.jsonl
+    python -m two_draws.mine REPOS_FILE CLONES_DIR --out candidates.jsonl [--at-once 1]
 
 REPOS_FILE holds `language owner/name` lines, the sampling frame; CLONES_DIR holds a bare `owner__name.git` for each,
 with history from before the window. For every change on the default branch that names its pull request (a squash
-commit `… (#12)` or `Merge pull request #12`) and says it is a fix, the source lines it removed are blamed at its
-base. When one other pull request, landed inside the window, wrote more than half of them, the pair is a candidate.
-A clean candidate is a pull request old enough whose every source line still stands on the default branch and whose
-number no later change names. Nothing is fetched here.
+commit or a merge queue's merge, `… (#12)`, or `Merge pull request #12`) and says it is a fix, the source lines it
+removed are blamed at its base. When one other pull request, landed inside the window, wrote more than half of them,
+the pair is a candidate. A clean candidate is a pull request old enough whose every source line still stands on the
+default branch and whose number no later change names. Nothing is fetched here.
 """
 import argparse
 import hashlib
@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from . import plan
@@ -31,7 +32,7 @@ NOT_SOURCE = re.compile(r"(^|/)(tests?|__tests__|testdata|fixtures?|docs?|exampl
                         r"benches|benchmarks|e2e|migrations)/|(_test\.go|_test\.py|(^|/)test_[^/]*\.py|conftest\.py|"
                         r"\.(test|spec|stories)\.tsx?|\.d\.ts|\.pb\.go|_generated\.go|(^|/)tests\.rs)$")
 # a project's own command of this name would run in the place of the one under test
-SHADOW = re.compile(r"(^|/)(skills/code-review/SKILL\.md|commands/([^/]+/)*code-review\.md)$", re.M)
+SHADOW = re.compile(r"(^|/)(skills/code-review/SKILL\.md|commands/([^/\n]+/)*code-review\.md)$", re.M)
 KEY_SHAPE = "sk-" + "ant-[A-Za-z0-9]"     # the credential scan could not tell such a text from a leak
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
@@ -68,14 +69,15 @@ def landed_prs(repo):
         sha, parents, when, subject, body = record.lstrip("\n").split("\x1f")
         parents = parents.split()
         merge, squash = MERGE.match(subject), SQUASH.search(subject)
-        if len(parents) == 2 and merge:
+        if len(parents) == 2 and (merge or squash):
             try:
                 base = git(repo, "merge-base", *parents).strip()
             except RuntimeError:
                 continue       # the fork point is outside the shallow history
-            title = next((line for line in body.splitlines() if line.strip()), subject)
+            title = (next((line for line in body.splitlines() if line.strip()), subject) if merge
+                     else SQUASH.sub("", subject).strip())
             commits = git(repo, "rev-list", f"{parents[0]}..{parents[1]}").split()
-            prs.append(dict(pr=int(merge[1]), title=title, base=base, head=parents[1], landed=int(when),
+            prs.append(dict(pr=int((merge or squash)[1]), title=title, base=base, head=parents[1], landed=int(when),
                             commits=commits, landing=sha))
         elif len(parents) == 1 and squash:
             prs.append(dict(pr=int(squash[1]), title=SQUASH.sub("", subject).strip(), base=parents[0], head=sha,
@@ -185,7 +187,7 @@ def clean_ones(repo, name, prs, start, limit, language):
     for pr in sorted(prs, key=lambda p: rank(dict(id=case_id(name, p["pr"])))):
         own = {*pr["commits"], pr["landing"]}
         if (len(out) < plan.PER_REPO and start <= pr["landed"] <= limit and not NOT_FIX.search(pr["title"])
-                and named.get(pr["pr"], set()) <= own and fits(repo, pr, language) and stands(repo, pr, language)):
+                and named.get(pr["pr"], set()) <= own and stands(repo, pr, language) and fits(repo, pr, language)):
             out.append(pr)
     return out
 
@@ -246,18 +248,24 @@ def main(argv=None):
     ap.add_argument("repos")
     ap.add_argument("clones")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--at-once", type=int, default=1, help="projects read side by side; the result is the same")
     args = ap.parse_args(argv)
     now, found, missing = datetime.now(timezone.utc), [], []
-    for language, name in frame(args.repos):
-        clone = pathlib.Path(args.clones) / f"{name.replace('/', '__')}.git"
+
+    def one(row):
+        language, name = row
         try:
-            bugs, clean = mine(clone, name, language, now)
+            bugs, clean = mine(pathlib.Path(args.clones) / f"{name.replace('/', '__')}.git", name, language, now)
         except (RuntimeError, OSError) as err:
             missing.append(name)
-            print(f"{name}: not read ({err})", file=sys.stderr)
-            continue
-        found += bugs + clean
-        print(f"{name}: {len(bugs)} bug candidates, {len(clean)} clean")
+            print(f"{name}: not read ({err})", file=sys.stderr, flush=True)
+            return []
+        print(f"{name}: {len(bugs)} bug candidates, {len(clean)} clean", flush=True)
+        return bugs + clean
+
+    with ThreadPoolExecutor(args.at_once) as pool:
+        for cases in pool.map(one, frame(args.repos)):
+            found += cases
     found.sort(key=rank)
     pathlib.Path(args.out).write_text("".join(json.dumps(c, sort_keys=True) + "\n" for c in found))
     kinds = Counter(c["kind"] for c in found)

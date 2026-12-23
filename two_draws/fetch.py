@@ -16,7 +16,7 @@ from datetime import date, timedelta
 from . import plan
 from .mine import frame, whole, window_start
 
-LEAD_DAYS = 14      # history before the window, so that a line's older author is seen to be older
+LEAD_DAYS = (14, 90, 365)     # history before the window, so that a line's older author is seen to be older
 
 
 def fetch(name, clones):
@@ -26,7 +26,17 @@ def fetch(name, clones):
         return None
     part = dest.with_suffix(".part")
     shutil.rmtree(part, ignore_errors=True)
-    since = date.fromisoformat(plan.WINDOW_START) - timedelta(days=LEAD_DAYS)
+    for lead in LEAD_DAYS:     # a server can refuse to deepen a clone cut by date: then it is cut earlier, afresh
+        why = clone(name, part, date.fromisoformat(plan.WINDOW_START) - timedelta(days=lead))
+        if not why:
+            part.rename(dest)
+            return None
+        shutil.rmtree(part, ignore_errors=True)
+    return why
+
+
+def clone(name, part, since):
+    """None once PART holds the history since SINCE and it is whole, or why not."""
     try:
         done = subprocess.run(
             ["git", "clone", "-q", "--bare", "--single-branch", "--no-tags", f"--shallow-since={since}",
@@ -45,7 +55,6 @@ def fetch(name, clones):
             return more.stderr.strip()[-200:] or "the history could not be deepened"
     else:
         return "the history still begins inside the window"
-    part.rename(dest)
     return None
 
 

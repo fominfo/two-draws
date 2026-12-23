@@ -36,6 +36,11 @@ class Mine(unittest.TestCase):
         self.assertEqual([(b["pr"], b["head"], b["title"]) for b in bugs], [(2, head, "Add pages")])
         self.assertEqual(bugs[0]["lines"], {"app/pages.py": [4]})   # two lines below where its commit wrote it
 
+    def test_a_merge_queue_names_the_pull_request_in_its_subject(self):
+        _, head = fixture.merged(self.root, "{2} (#{0})\n\nWhy it was needed")
+        bugs, _ = mine.mine(self.root, "dev/p", "python", NOW)
+        self.assertEqual([(b["pr"], b["head"], b["title"]) for b in bugs], [(2, head, "Add pages")])
+
     def test_a_young_pull_request_is_not_clean(self):
         fixture.project(self.root)
         self.assertEqual(mine.mine(self.root, "dev/p", "python", datetime(2026, 11, 24, tzinfo=timezone.utc))[1], [])
@@ -85,6 +90,11 @@ class Mine(unittest.TestCase):
             project.commit("Add pages (#2)", "2026-11-03", app__pages_py=fixture.PAGES)
             project.commit("Fix the last page (#4)", "2026-11-20", app__pages_py=fixture.FIXED)
             self.assertEqual([b["pr"] for b in mine.mine(root, "dev/p", "python", NOW)[0]], want, path)
+
+    def test_another_folders_page_of_that_name_is_not_a_command(self):
+        tree = ".claude/commands/port.md\ndocs/code-review.md\n"
+        self.assertIsNone(mine.SHADOW.search(tree))
+        self.assertTrue(mine.SHADOW.search(tree + "plugin/commands/a/code-review.md\n"))
 
     def test_a_history_cut_inside_the_window_is_not_read(self):
         fixture.project(self.root)
