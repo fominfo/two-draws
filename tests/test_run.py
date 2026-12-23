@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 import zipfile
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from two_draws import plan, run, scan, void
@@ -72,6 +73,32 @@ class Loop(unittest.TestCase):
 
     def state(self):
         return json.loads((self.out / "state.json").read_text())
+
+    def windowed(self, *readings):
+        """A window command that prints the readings one by one, the last one for good."""
+        file = self.tmp / "window"
+        file.write_text("\n".join(readings) + "\n")
+        return ("--window-cmd", f"{sys.executable} -c \"import pathlib; p = pathlib.Path('{file}'); "
+                                f"r = p.read_text().split(chr(10)); print(r[0]); "
+                                f"p.write_text(chr(10).join(r[1:] if len(r) > 2 else r))\"")
+
+    def test_a_full_window_is_waited_for(self):
+        self.assertEqual(self.go(10, *self.windowed("95 0", "95 0", "3 0")), (0, "DONE 12 cases ran, the order ended"))
+        self.assertEqual((self.tmp / "window").read_text().split(), ["3", "0"])      # both full readings were waited out
+        self.assertEqual([(b["before"], b["spent"]) for b in self.state()["batches"]], [(10, 10), (20, 10), (30, 4)])
+
+    def test_a_batch_that_would_overrun_the_window_waits(self):
+        # 5 cases at 2.3 points of the week each take 29.9 of the window: 60 has room for them, 61 has not
+        self.go(10, "--cases", "5", *self.windowed("61 0", "60 0", "77 0"))
+        self.assertEqual((self.tmp / "window").read_text().split(), ["77", "0"])
+
+    def test_the_set_time_ends_a_wait(self):
+        soon = (datetime.now(timezone.utc) + timedelta(seconds=2)).isoformat()
+        code, last = self.go(10, *self.windowed("95 0"), until=soon)
+        self.assertEqual((code, last), (0, "STOPPED the set time came, 0 of 12 cases ran"))
+
+    def test_a_window_that_does_not_read_is_no_room(self):
+        self.assertEqual(self.go(10, "--window-cmd", "echo None 0"), (0, "STOPPED the five-hour window did not read"))
 
     def test_the_order_ends(self):
         self.assertEqual(self.go(10), (0, "DONE 12 cases ran, the order ended"))

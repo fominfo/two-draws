@@ -16,6 +16,8 @@ CONFIRMERS = ("claude-sonnet-5-6", "claude-fable-5-2")
 
 STOP_PERCENT = 90.0              # the subscription week's reading at which the reviews stop
 CASE_SHARE = 2.3                 # points of a week one case is taken to use until a batch has measured it
+WINDOW_POINTS = 2.6              # points of the five-hour window that go with one point of the week
+WINDOW_PERCENT = 90.0            # no batch starts that would take the five-hour window past this reading
 BATCH_CASES = 5                  # the week is read before every batch: 5 cases are 60 reviews
 PARALLEL = 8
 

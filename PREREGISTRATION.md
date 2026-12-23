@@ -58,6 +58,9 @@ The size limits on a fix and on a pull request are in `two_draws/plan.py`.
   would pass it (2.3 points a case until a batch has measured it, then the
   dearest batch so far, one point added for the reading's rounding), or at a clock time set before the
   start so that no batch begins in the next week. No result is read to decide.
+- **The pause.** The same allowance has a five-hour window, which is read before every batch too. A batch that would
+  take it past 90 % waits for the window to reset, so that no review is cut off half-way. Waiting changes neither the
+  order nor the stop.
 - **A smoke test comes first**: the first three cases of the order, all their reviews. If it passes and nothing in the
   harness changes afterwards, those reviews count. If anything changes, they are thrown out unread and run again.
 - **A void review** is one that another model answered, that ran another version of Claude Code or another command,

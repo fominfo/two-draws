@@ -1,12 +1,14 @@
 """Run the registered order, batch by batch, until the week's reading or the order ends it.
 
     python -m two_draws.run TASKS_DIR OUT_DIR --week-cmd CMD --until TIME
-                            [--cases N] [--batch N] [--ramp 2,4,8] [--share S]
+                            [--window-cmd CMD] [--cases N] [--batch N] [--ramp 2,4,8] [--share S]
 
 Before every batch CMD prints the subscription week's percentage. The reviews stop at the registered percentage, or
 when one more case would pass it, or at TIME, before which the week must not turn over (a new week reads near zero);
 never on a result, which nothing here reads. A void review is run once more where it fits. After every job the
-credential scan reads all that was written: a hit stops the run at once. OUT_DIR/state.json lets a stopped run go on,
+credential scan reads all that was written: a hit stops the run at once. Before every batch --window-cmd prints the five-hour window's
+percentage and its reset, in seconds since 1970; a batch that would not fit waits for the reset.
+OUT_DIR/state.json lets a stopped run go on,
 inside a batch too: the reviews it has are kept. After a credential hit, look first, then move that trial's folder out
 of OUT_DIR: the review is then missing, and is run again. OUT_DIR/summary ends in one line that starts DONE, STOPPED or FAILED.
 """
@@ -58,6 +60,21 @@ def week(cmd, tries=3, wait=60):
         if attempt + 1 < tries:
             time.sleep(wait)
     raise Stop("STOPPED", "the week did not read")
+
+
+def window(cmd, tries=3, wait=60):
+    """(the five-hour window's percentage, its reset), or Stop: one that does not read is never taken for room."""
+    for attempt in range(tries):
+        try:
+            done = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            done = None
+        if done and not done.returncode and re.fullmatch(r"\s*\d+(\.\d+)?\s+\d+(\.\d+)?\s*", done.stdout):
+            used, resets = map(float, done.stdout.split())
+            return used, resets
+        if attempt + 1 < tries:
+            time.sleep(wait)
+    raise Stop("STOPPED", "the five-hour window did not read")
 
 
 def room(now, share, left, batch):
@@ -125,6 +142,21 @@ class Run:
             last["spent"] += max(0, now - last["before"])
             self.save()
         return now
+
+    def waited(self, cases):
+        """Whether the run had to wait for the five-hour window: a review it cuts off is void, and most of a batch
+        void ends the run. A window that has only just begun is as empty as one gets, so there nothing is waited for."""
+        if not self.args.window_cmd:
+            return False
+        used, resets = window(self.args.window_cmd, wait=self.args.wait)
+        need = cases * self.share() * plan.WINDOW_POINTS
+        if used + need <= plan.WINDOW_PERCENT or used < 5:
+            return False
+        ahead = resets - time.time()
+        print(f"the five-hour window reads {used:g} %: waiting {max(0, ahead) / 60:.0f} min for its reset", flush=True)
+        # In short steps, so that the set time is met; a reset already past is read again after a step.
+        time.sleep(min(max(ahead, 0) + self.args.wait, 10 * self.args.wait))
+        return True
 
     def pause(self):
         """Close an open batch's account at a stop, so that nobody else's use meanwhile is charged to it. Where the
@@ -251,6 +283,8 @@ class Run:
             size = room(now, self.share(), left, self.args.batch)
             if not size and not self.state["open"]:
                 raise Stop("STOPPED", f"the week reads {now:g} %, {self.state['done']} of {len(self.manifest)} cases ran")
+            if self.waited(len(self.state["open"]["cases"]) if self.state["open"] else size):
+                continue
             self.batch(now, size)
         self.week()
         return f"{self.state['done']} cases ran, the order ended"
@@ -278,6 +312,7 @@ def main(argv=None):
     ap.add_argument("tasks")
     ap.add_argument("out")
     ap.add_argument("--week-cmd", required=True, help="a shell command that prints the week's percentage")
+    ap.add_argument("--window-cmd", help="a shell command that prints the five-hour window's percentage and its reset")
     ap.add_argument("--until", type=moment, required=True, help="no batch starts after this time, its offset given")
     ap.add_argument("--cases", type=int, default=None, help="only the first N of the order (the smoke: 3)")
     ap.add_argument("--batch", type=int, default=plan.BATCH_CASES)
