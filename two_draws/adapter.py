@@ -1,9 +1,10 @@
-"""One Harbor task for each case and level, from the frozen corpus.
+"""One Harbor task for each case, from the frozen corpus, and the image its reviews start from.
 
-    python -m two_draws.adapter corpus.json CLONES_DIR TASKS_DIR
+    python -m two_draws.adapter corpus.json CLONES_DIR TASKS_DIR [--engine podman]
 
 A task holds a repository cut at the pull request's head: that commit, its history to a fixed depth, two branches, no
-remote, no tag and no later commit. Nothing in a task names the fix, the kind of the case or where the bug is.
+remote, no tag and no later commit. The image is built here, once: built again in every trial, a large repository
+holds up all the others until they pass their time to set up. Nothing in a task names the fix, the kind of the case or where the bug is.
 """
 import argparse
 import json
@@ -27,6 +28,7 @@ version = "1.0.0"
 timeout_sec = 3600.0
 
 [environment]
+docker_image = "{image}"
 network_mode = "allowlist"
 allowed_hosts = [{hosts}]
 build_timeout_sec = 900.0
@@ -58,14 +60,29 @@ def cut(clone, case, dest):
     return dest
 
 
-def write_task(case, repo_tar, folder, name, level):
+def image(name):
+    return f"localhost/two-draws-case:{name}"
+
+
+def build(tasks, engine):
+    """Build every task's image that is not there; returns the names of those that failed."""
+    failed = []
+    for folder in sorted(p for p in pathlib.Path(tasks).iterdir() if p.is_dir()):
+        if subprocess.run([engine, "image", "exists", image(folder.name)]).returncode:
+            done = subprocess.run([engine, "build", "-q", "-t", image(folder.name), str(folder / "environment")],
+                                  stdout=subprocess.DEVNULL)
+            failed += [folder.name] if done.returncode else []
+    return failed
+
+
+def write_task(case, repo_tar, folder, name):
     env = folder / "environment"
     env.mkdir(parents=True)
     shutil.copyfile(repo_tar, env / "repo.tar")
     (env / "Dockerfile").write_text(f"FROM localhost/two-draws-base:{plan.CLAUDE_CODE}\nADD repo.tar /app/\n")
     hosts = ", ".join(json.dumps(h) for h in plan.ALLOWED_HOSTS)
-    (folder / "task.toml").write_text(TASK.format(name=name, hosts=hosts))
-    (folder / "instruction.md").write_text(plan.prompt(level, case["base"], case["head"]))
+    (folder / "task.toml").write_text(TASK.format(name=name, image=image(name), hosts=hosts))
+    (folder / "instruction.md").write_text(plan.prompt(case["base"], case["head"]))
 
 
 def adapt(corpus, clones, tasks):
@@ -78,13 +95,12 @@ def adapt(corpus, clones, tasks):
     tasks.mkdir(parents=True)
     rows = []
     for number, case in enumerate(corpus["cases"], 1):
-        row = dict(case=case["id"], tasks={level: f"c{number:03d}-{level}" for level in plan.LEVELS})
+        row = dict(case=case["id"], task=f"c{number:03d}")
         with tempfile.TemporaryDirectory() as tmp:
             repo = cut(pathlib.Path(clones) / f"{case['repo'].replace('/', '__')}.git", case, f"{tmp}/repo")
             subprocess.run(["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner",
                             "-C", str(repo), "-cf", f"{tmp}/repo.tar", "."], check=True)
-            for level, name in row["tasks"].items():
-                write_task(case, f"{tmp}/repo.tar", tasks / name, name, level)
+            write_task(case, f"{tmp}/repo.tar", tasks / row["task"], row["task"])
         rows.append(row)
     (tasks / "manifest.json").write_text(json.dumps(rows, indent=1) + "\n")
     if done.exists():
@@ -98,10 +114,12 @@ def main(argv=None):
     ap.add_argument("corpus")
     ap.add_argument("clones")
     ap.add_argument("tasks")
+    ap.add_argument("--engine", default="podman")
     args = ap.parse_args(argv)
     rows = adapt(json.loads(pathlib.Path(args.corpus).read_text()), args.clones, args.tasks)
-    print(f"{len(rows)} cases, {len(rows) * len(plan.LEVELS)} tasks")
-    return 0
+    failed = build(args.tasks, args.engine)
+    print(f"{len(rows)} tasks, {len(rows) - len(failed)} images" + (f"; failed: {', '.join(failed)}" if failed else ""))
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

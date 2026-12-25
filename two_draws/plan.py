@@ -8,7 +8,8 @@ PER_REPO = 3                     # no project gives more than this many cases of
 CLEAN_AGE_DAYS = 21              # a clean case has had this long for a fix to appear
 
 MODELS = ("claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2")
-LEVELS = ("high", "xhigh")
+ARMS = tuple((model, level) for model, levels in zip(MODELS, (("high", "xhigh"), ("high", "xhigh"), ("medium", "high")))
+             for level in levels)
 RUNS = 2
 CLAUDE_CODE = "2.1.356"
 HARBOR = "0.31.0"
@@ -30,9 +31,9 @@ PR_COMMITS_MAX = 40              # a branch longer than this would not fit the h
 
 
 def reviews_per_case():
-    return len(MODELS) * len(LEVELS) * RUNS
+    return len(ARMS) * RUNS
 
 
-def prompt(level, base, head):
-    """Both include flags on every arm: below `max` the command hides nits and older bugs on some models only."""
+def prompt(base, head, level="<level>"):
+    """A task holds it with the level open; the reviewer puts its arm's in. Both include flags on every arm: below `max` the command hides nits and older bugs on some models only."""
     return (f"/code-review {level} --include-nits --include-pre-existing --max-findings all {base}...{head}\n")

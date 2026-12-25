@@ -37,6 +37,7 @@ def review(trial):
         result = {}
     config = result.get("config") or {}
     arm = str((config.get("agent") or {}).get("model_name") or "").removeprefix("anthropic/")
+    level = ((config.get("agent") or {}).get("kwargs") or {}).get("level")
     task = pathlib.Path(str((config.get("task") or {}).get("path") or "")).name
     log = trial / "agent" / "claude-code.txt"
     stream = events(log) if log.is_file() else []
@@ -45,12 +46,16 @@ def review(trial):
     # the closing event says "success" for a review an API error cut off; the review's own task does not
     task_ends = [e.get("status") for e in stream if e.get("subtype") == "task_notification"
                  and e.get("summary") == "/code-review"]
+    # the reviewer's own session, which names the effort of each answer (the command's text does not: Fable gets the
+    # instructions of `high` at `medium` too)
+    efforts = {str(e["effort"]) for path in (trial / "agent" / "sessions").rglob("*.jsonl") for e in events(path)
+               if e.get("effort")}
     said = [e.get("message") or {} for e in stream if e.get("type") == "assistant"]
     # "<synthetic>" is Claude Code's own notice in a model's place: alone, it means that no model answered
     models = sorted({m["model"] for m in said if m.get("model") and m["model"] != "<synthetic>"})
     tools = sum(1 for m in said for block in m.get("content") or []
                 if isinstance(block, dict) and block.get("type") == "tool_use")
-    if not task or not arm:
+    if not task or not arm or not level:
         void = "no trial record"
     elif result.get("exception_info"):
         void = f"harness: {result['exception_info'].get('exception_type', 'exception')}"
@@ -68,13 +73,15 @@ def review(trial):
         void = "an API error for an answer"
     elif models != [arm]:
         void = f"answered by {', '.join(models) or 'no model'}"
+    elif efforts != {level}:
+        void = f"ran at {', '.join(sorted(efforts)) or 'no recorded effort'}"
     elif not tools:
         void = "no tool was used: the command did not run"
     elif not str(end.get("result") or "").strip():
         void = "an empty answer"
     else:
         void = None
-    return dict(trial=trial.name, task=task, model=arm, void=void, models=models, minutes=minutes(result),
+    return dict(trial=trial.name, task=task, model=arm, level=level, void=void, models=models, minutes=minutes(result),
                 cost=end.get("total_cost_usd"), usage=end.get("modelUsage") or {}, turns=end.get("num_turns"))
 
 

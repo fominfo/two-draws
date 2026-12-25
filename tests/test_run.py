@@ -43,8 +43,10 @@ for s in range(job["n_samples"]):
                      "local_command": "code_review"}]
             if mode == "leak" and n == 2: rows.append({"type": "x", "text": "MADEUP"})
             (d / "agent" / "claude-code.txt").write_text("\\n".join(map(json.dumps, rows)))
-cases = len(job["tasks"]) // 2
-if job["n_samples"] == 2 and len(job["agents"]) == 3:
+            (d / "agent" / "sessions").mkdir()
+            (d / "agent" / "sessions" / "s.jsonl").write_text(json.dumps({"effort": a["kwargs"]["level"]}))
+cases = len(job["tasks"])
+if job["n_samples"] == 2 and len(job["agents"]) == 6:
     weekfile.write_text(str(float(weekfile.read_text()) + 2 * cases))
 '''.replace("MADEUP", FAKE)
 
@@ -58,7 +60,7 @@ class Loop(unittest.TestCase):
         self.out.mkdir()
         (self.tmp / "tasks").mkdir()
         (self.tmp / "tasks" / "manifest.json").write_text(json.dumps(
-            [dict(case=f"k{n}", tasks={lv: f"c{n:03d}-{lv}" for lv in plan.LEVELS}) for n in range(1, 13)]))
+            [dict(case=f"k{n}", task=f"c{n:03d}") for n in range(1, 13)]))
         (self.tmp / "harbor.py").write_text(HARBOR)
 
     def go(self, week, *more, mode="", cmd=None, until="2999-01-01T00:00+00:00", engine="echo"):
@@ -152,9 +154,16 @@ class Loop(unittest.TestCase):
         short = {(t, m): 1 for t in "abc" for m in "xy"} | {("d", "x"): 2}
         self.assertEqual(run.grouped(short), [(["a", "b", "c"], ["x", "y"], 1), (["d"], ["x"], 2)])
 
+    def test_a_case_without_its_image_stops_the_start(self):
+        engine = self.tmp / "engine"
+        engine.write_text("#!/bin/sh\ncase $3 in *c002) exit 1 ;; esac\n")
+        engine.chmod(0o755)
+        self.assertIn("STOPPED 1 cases have no image, first c002", self.go(10, engine=str(engine))[1])
+        self.assertFalse((self.out / "state.json").exists())
+
     def test_containers_left_up_stop_the_start(self):
         engine = self.tmp / "engine"
-        engine.write_text("#!/bin/sh\necho c001-high__abc-main-1\n")
+        engine.write_text("#!/bin/sh\necho c001__abc-main-1\n")
         engine.chmod(0o755)
         self.assertIn("STOPPED containers of an earlier batch are still up", self.go(10, engine=str(engine))[1])
 
@@ -196,13 +205,13 @@ class Loop(unittest.TestCase):
     def test_a_stopped_runner_lets_harbor_clean_up(self):
         (self.tmp / "slow.py").write_text(
             "import pathlib, signal, sys, time\nhere = pathlib.Path(sys.argv[0]).parent\n"
-            "(here / 'out/jobs/b001-1/c001-high__AbC').mkdir(parents=True)\n"
+            "(here / 'out/jobs/b001-1/c001__AbC').mkdir(parents=True)\n"
             "def end(*_):\n    time.sleep(0.3); (here / 'cleaned').touch(); sys.exit(1)\n"
             "signal.signal(signal.SIGTERM, end); (here / 'up').touch(); time.sleep(30)\n")
         (self.out / "week").write_text("10")
         engine = self.tmp / "engine"       # another job's container, and ours, up once Harbor has started
-        engine.write_text(f"#!/bin/sh\necho \"$@\" >> {self.tmp}/asked\n[ $1 = ps ] && echo c002-high_other-main-1 | tr -d 0-9"
-                          f"\n[ -e {self.tmp}/up ] && echo c001-high__abc__env-main-1\nexit 0\n")
+        engine.write_text(f"#!/bin/sh\necho \"$@\" >> {self.tmp}/asked\n[ $1 = ps ] && echo c002_other-main-1 | tr -d 0-9"
+                          f"\n[ -e {self.tmp}/up ] && echo c001__abc__env-main-1\nexit 0\n")
         engine.chmod(0o755)
         runner = subprocess.Popen(
             [sys.executable, "-m", "two_draws.run", str(self.tmp / "tasks"), str(self.out), "--week-cmd",
@@ -217,7 +226,7 @@ class Loop(unittest.TestCase):
         self.assertEqual(runner.wait(20), 143)
         self.assertTrue((self.tmp / "cleaned").exists())
         removed = {line for line in (self.tmp / "asked").read_text().splitlines() if line.startswith("rm")}
-        self.assertEqual(removed, {"rm -f --depend c001-high__abc__env-main-1"})
+        self.assertEqual(removed, {"rm -f --depend c001__abc__env-main-1"})
         self.assertIn("FAILED SystemExit", (self.out / "summary").read_text())
 
     def test_a_void_review_runs_once_more(self):
@@ -239,29 +248,36 @@ class Loop(unittest.TestCase):
             self.assertEqual(run.main(["x", "y", "--week-cmd", "echo 1", "--until", "2999-01-01T00:00Z"]), 2)
 
     def test_a_job_interleaves_the_arms(self):
-        made = run.job("j", "jobs", "tasks", ["c001-high", "c001-xhigh"], plan.MODELS, 2, 8)
-        self.assertEqual([a["model_name"] for a in made["agents"]], [f"anthropic/{m}" for m in plan.MODELS])
+        made = run.job("j", "jobs", "tasks", ["c001", "c002"], plan.ARMS, 2, 8)
+        self.assertEqual([a["model_name"] for a in made["agents"]], [f"anthropic/{m}" for m, _ in plan.ARMS])
+        self.assertEqual([a["kwargs"]["level"] for a in made["agents"]], [level for _, level in plan.ARMS])
         self.assertEqual((made["n_samples"], made["retry"]["max_retries"]), (2, 0))
 
 
 class Void(unittest.TestCase):
-    def row(self, version=plan.CLAUDE_CODE, model="m", said=("m",), tool=True, status="completed", **end):
+    def row(self, version=plan.CLAUDE_CODE, model="m", said=("m",), tool=True, status="completed", effort="high",
+            **end):
         with tempfile.TemporaryDirectory() as tmp:
             trial = pathlib.Path(tmp)
             (trial / "agent").mkdir()
             (trial / "result.json").write_text(json.dumps(
-                {"config": {"agent": {"model_name": f"anthropic/{model}"}, "task": {"path": "t/c001-high"}}}))
+                {"config": {"agent": {"model_name": f"anthropic/{model}", "kwargs": {"level": "high"}},
+                            "task": {"path": "t/c001"}}}))
             block = [{"type": "tool_use"}] if tool else []
             rows = [{"type": "system", "subtype": "init", "claude_code_version": version},
                     *({"type": "assistant", "message": {"model": s, "content": block}} for s in said),
                     {"type": "system", "subtype": "task_notification", "summary": "/code-review", "status": status},
                     {"type": "result", "subtype": "success", "result": "text", "local_command": "code_review", **end}]
             (trial / "agent" / "claude-code.txt").write_text("\n".join(map(json.dumps, rows)) + "\nnot json\n")
+            (trial / "agent" / "sessions" / "p").mkdir(parents=True)
+            (trial / "agent" / "sessions" / "p" / "s.jsonl").write_text(json.dumps({"type": "assistant", "effort": effort}))
             return void.review(trial)["void"]
 
     def test_reasons(self):
         self.assertIsNone(self.row())
         self.assertEqual(self.row(version="2.0.0"), "Claude Code 2.0.0")
+        self.assertEqual(self.row(effort="xhigh"), "ran at xhigh")
+        self.assertEqual(self.row(effort=None), "ran at no recorded effort")
         self.assertEqual(self.row(said=("m", "n")), "answered by m, n")
         self.assertIn("did not run", self.row(tool=False))
         self.assertIn("ended success", self.row(is_error=True))

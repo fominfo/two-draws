@@ -37,13 +37,14 @@ class Adapter(unittest.TestCase):
 
     def test_tasks(self):
         rows = adapter.adapt(dict(cases=[self.case]), self.tmp / "clones", self.tmp / "tasks")
-        self.assertEqual(rows, [dict(case="dev__p-2", tasks=dict(high="c001-high", xhigh="c001-xhigh"))])
-        folder = self.tmp / "tasks" / "c001-xhigh"
+        self.assertEqual(rows, [dict(case="dev__p-2", task="c001")])
+        folder = self.tmp / "tasks" / "c001"
         self.assertEqual((folder / "instruction.md").read_text(),
-                         f"/code-review xhigh --include-nits --include-pre-existing --max-findings all "
+                         f"/code-review <level> --include-nits --include-pre-existing --max-findings all "
                          f"{self.shas[1]}...{self.shas[2]}\n")
         task = tomllib.loads((folder / "task.toml").read_text())
         self.assertEqual(task["environment"]["network_mode"], "allowlist")
+        self.assertEqual(task["environment"]["docker_image"], adapter.image("c001"))
         self.assertEqual(task["environment"]["allowed_hosts"], list(plan.ALLOWED_HOSTS))
         self.assertIn(f"two-draws-base:{plan.CLAUDE_CODE}", (folder / "environment" / "Dockerfile").read_text())
         for path in (p for p in folder.rglob("*") if p.is_file() and p.suffix != ".tar"):
@@ -54,3 +55,15 @@ class Adapter(unittest.TestCase):
         self.assertEqual(json.loads((self.tmp / "tasks" / "manifest.json").read_text()), rows)
         with self.assertRaises(RuntimeError):
             adapter.adapt(dict(cases=[self.case]), self.tmp / "clones", self.tmp / "tasks")
+
+    def test_images(self):
+        for name in ("c001", "c002", "c003"):
+            (self.tmp / "tasks" / name / "environment").mkdir(parents=True)
+        engine = self.tmp / "engine"          # c001 is there already, c003 does not build
+        engine.write_text(f"""#!/bin/sh
+case "$1 $*" in "image "*c001) exit 0 ;; "image "*) exit 1 ;; *c003*) exit 1 ;; esac
+echo "$4" >> {self.tmp}/built
+""")
+        engine.chmod(0o755)
+        self.assertEqual(adapter.build(self.tmp / "tasks", str(engine)), ["c003"])
+        self.assertEqual((self.tmp / "built").read_text().split(), [adapter.image("c002")])

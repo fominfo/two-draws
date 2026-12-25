@@ -95,3 +95,34 @@ recall of about 0.16 is found four times in five, if the paired difference has a
   judge narrow that; they do not remove it.
 - A project's own `CLAUDE.md` stays in its repository, as it would for its developers. Its hooks and servers do not run.
 - The command's own instructions ship inside Claude Code and are known here only by its version.
+
+## Change of 2026-12-25: the arms, the second allowance and the images
+
+Made after the first smoke test and before any review was scored or any finding was judged. What the smoke showed, and
+what this rests on, is cost, time and whether a review counted.
+
+- **The arms.** Fable 5.2 runs at `medium` and `high`, no longer at `xhigh`. At `xhigh` one of its reviews cost $8.53 at
+  list price, about half of what all the reviews of a case cost together, so fewer cases would have fitted under
+  the stop. The grid is now, each cell run twice:
+
+  | | `medium` | `high` | `xhigh` |
+  | --- | --- | --- | --- |
+  | `claude-opus-5-6` | | 2 runs | 2 runs |
+  | `claude-sonnet-5-6` | | 2 runs | 2 runs |
+  | `claude-fable-5-2` | 2 runs | 2 runs | |
+
+  It is still 12 reviews of each case. The three models are compared with each other at `high` alone. What a higher
+  level buys is read within a model: `high` to `xhigh` for Opus and Sonnet, `medium` to `high` for Fable.
+  Those are two kinds of step: version 2.1.356 gives Fable the same instructions at `medium` as at `high` and
+  only the model's own effort differs, while `xhigh` changes the instructions too.
+- **A second allowance.** If the stop comes before the order ends, the run may go on under a second subscription, from
+  the start of that one's own week: the same order from where it stopped, the same arms, the same stop at 90 %. No
+  result is read in between.
+- **One image a case.** The image that holds a case's repository is built once, before the run, where each review used to
+  build it again. In the smoke, 20 trials of one very large repository passed their time to set up; none of
+  them had begun a review. The level now reaches a review through its reviewer, so that one job still holds all the arms of
+  a case, interleaved.
+- **One more reason for a void review:** Claude Code's own record of the review names another effort than the arm's
+  level, or none. In the first smoke it named the arm's level in 36 of 36.
+- **The smoke test is run again**, as registered above for any change to the harness. The first one's 36 reviews do not
+  count and are not scored.

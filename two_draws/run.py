@@ -26,7 +26,7 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import plan, scan, void
+from . import adapter, plan, scan, void
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -84,28 +84,28 @@ def room(now, share, left, batch):
     return max(0, min(batch, left, math.floor((plan.STOP_PERCENT - now) / share + 1e-9)))
 
 
-def job(name, jobs, tasks, names, models, samples, parallel):
+def job(name, jobs, tasks, names, arms, samples, parallel):
     """A Harbor job: run by run, task by task, the arms one after another, so no arm is grouped."""
     return dict(
         job_name=name, jobs_dir=str(jobs), n_samples=samples, n_concurrent_trials=parallel, quiet=True,
         environment=dict(type="podman", kwargs=dict(auto_mounting=False)), verifier=dict(disable=True),
         retry=dict(max_retries=0),
         agents=[dict(import_path="two_draws.agent:Reviewer", model_name=f"anthropic/{m}",
-                     kwargs=dict(version=plan.CLAUDE_CODE)) for m in models],
+                     kwargs=dict(version=plan.CLAUDE_CODE, level=level)) for m, level in arms],
         tasks=[dict(path=str(pathlib.Path(tasks) / n)) for n in names])
 
 
 def grouped(short):
-    """The fewest cross products that hold exactly the missing reviews: [(tasks, models, samples)]."""
+    """The fewest cross products that hold exactly the missing reviews: [(tasks, arms, samples)]."""
     out = {}
     for count in sorted(set(short.values())):
         by_task = {}
-        for (name, model), n in short.items():
+        for (name, arm), n in short.items():
             if n == count:
-                by_task.setdefault(name, []).append(model)
-        for name, models in by_task.items():
-            out.setdefault((count, tuple(models)), []).append(name)
-    return [(names, list(models), count) for (count, models), names in out.items()]
+                by_task.setdefault(name, []).append(arm)
+        for name, arms in by_task.items():
+            out.setdefault((count, tuple(arms)), []).append(name)
+    return [(names, list(arms), count) for (count, arms), names in out.items()]
 
 
 class Run:
@@ -187,10 +187,15 @@ class Run:
     def idle(self):
         """Refuse to start beside containers an earlier, killed run left: they still spend."""
         done = subprocess.run([self.args.engine, "ps", "--format", "{{.Names}}"], capture_output=True, text=True)
-        up = [name for name in done.stdout.split() if re.match(r"c\d{3}-x?high", name)]
+        up = [name for name in done.stdout.split() if re.match(r"c\d{3}__", name)]
         if done.returncode or up:
             raise Stop("STOPPED", f"containers of an earlier batch are still up: {len(up)}" if up else
                        "the container engine did not answer")
+        without = [c["task"] for c in self.manifest[self.state["done"]:]
+                   if subprocess.run([self.args.engine, "image", "exists", adapter.image(c["task"])],
+                                     capture_output=True).returncode]
+        if without:
+            raise Stop("STOPPED", f"{len(without)} cases have no image, first {without[0]}")
 
     def harbor(self, config):
         """Start one job and wait for it. The credential reaches Harbor through this process's environment alone."""
@@ -237,8 +242,8 @@ class Run:
             this["before"] = now
             self.save()
         label, began = this["batch"], time.time()
-        names = [c["tasks"][lv] for c in self.manifest if c["case"] in this["cases"] for lv in plan.LEVELS]
-        want = {(n, m): plan.RUNS for n in names for m in plan.MODELS}
+        names = [c["task"] for c in self.manifest if c["case"] in this["cases"]]
+        want = {(n, arm): plan.RUNS for n in names for arm in plan.ARMS}
         for again in (False, True):
             rows, short = self.standing(label, want)
             missing = sum(short.values())
@@ -252,10 +257,10 @@ class Run:
                 if again:
                     break      # what is missing is recorded as lost
                 raise Stop("STOPPED", f"{missing} reviews of {label} are owed and do not fit")
-            for tasks, models, samples in grouped(short):
+            for tasks, arms, samples in grouped(short):
                 this["jobs"] += 1
                 self.save()
-                self.harbor(job(f"{label}-{this['jobs']}", self.out / "jobs", self.tasks, tasks, models, samples,
+                self.harbor(job(f"{label}-{this['jobs']}", self.out / "jobs", self.tasks, tasks, arms, samples,
                                 this["parallel"]))
                 self.scanned()
         rows, short = self.standing(label, want)
@@ -270,7 +275,7 @@ class Run:
     def standing(self, label, want):
         """(every trial the batch's jobs wrote, the reviews still missing)."""
         rows = [row for folder in sorted((self.out / "jobs").glob(f"{label}-*")) for row in void.reviews(folder)]
-        good = Counter((r["task"], r["model"]) for r in rows if not r["void"])
+        good = Counter((r["task"], (r["model"], r["level"])) for r in rows if not r["void"])
         return rows, {key: count - good[key] for key, count in want.items() if good[key] < count}
 
     def go(self):
@@ -295,14 +300,13 @@ class Run:
         lines = [f"{b['batch']}: {len(b['cases'])} cases, {b['parallel']} at once, {b['wall_minutes']} min, "
                  f"{'unread' if b['after'] is None else format(b['spent'], 'g')} points of the week, "
                  f"{b['void']} void, {b['lost']} lost" for b in self.state["batches"]]
-        for model in plan.MODELS:
-            for level in plan.LEVELS:
-                arm = [r for r in rows if r["model"] == model and r["task"].endswith(f"-{level}") and not r["void"]]
-                if arm:
-                    cost, mins = ([r[k] for r in arm if r[k] is not None] for k in ("cost", "minutes"))
-                    lines.append(f"{model} {level}: {len(arm)} reviews, "
-                                 f"mean ${sum(cost) / max(1, len(cost)):.2f} list, "
-                                 f"{sum(mins) / max(1, len(mins)):.1f} min")
+        for model, level in plan.ARMS:
+            arm = [r for r in rows if (r["model"], r["level"]) == (model, level) and not r["void"]]
+            if arm:
+                cost, mins = ([r[k] for r in arm if r[k] is not None] for k in ("cost", "minutes"))
+                lines.append(f"{model} {level}: {len(arm)} reviews, "
+                             f"mean ${sum(cost) / max(1, len(cost)):.2f} list, "
+                             f"{sum(mins) / max(1, len(mins)):.1f} min")
         lines.append(f"a case is taken to use {self.share():.2f} points of the week")
         (self.out / "summary").write_text("\n".join([*lines, f"{word} {why}"]) + "\n")
 
