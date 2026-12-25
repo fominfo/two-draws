@@ -126,3 +126,18 @@ what this rests on, is cost, time and whether a review counted.
   level, or none. In the first smoke it named the arm's level in 36 of 36.
 - **The smoke test is run again**, as registered above for any change to the harness. The first one's 36 reviews do not
   count and are not scored.
+
+## Second change of 2026-12-25: the second allowance starts before the stop
+
+Made after 33 of the 60 cases had run (396 reviews, none void) and before any review was scored or any finding was
+judged. Only cost, time and whether a review counted had been looked at.
+
+- **The switch.** The section above lets a second subscription take over once the first reaches its stop, from the start
+  of its own week. The people who run this study chose to change over earlier: the first allowance read 57 %, and the
+  second read 11 % of a week already begun. No result played a part, because none had been read.
+- **What stays.** The order goes on from case 34, with the same arms, the same version of Claude Code, the same images
+  and 8 reviews at once. The stop is 90 % of the second allowance, still read before every 5 cases. The change falls
+  between two batches, so all 12 reviews of any case ran under one subscription.
+- **A fault in the reading, found after the smoke test.** During the smoke the allowance was read from an old sample, so
+  it seemed not to move. It touched no review. It was repaired before case 4, and a reading more than five minutes old
+  now stops the run.
