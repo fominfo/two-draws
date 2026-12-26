@@ -91,7 +91,7 @@ def results(cases, reviews, key, said):
             recall=interval(one[arm]), runs_disagree=interval([float(len(set(caught[c, arm])) > 1) for c in full]),
             either_of_two=interval(either[arm]), both_of_two=interval(both[arm]),
             recall_any_place=interval([mean(wide[c, arm]) for c in full]), cost=round(price[arm], 4),
-            minutes=round(mean(minutes[arm]), 2),
+            minutes=round(mean(minutes[arm]), 4),
             findings=interval([mean([sum(n.values()) for n in words[c, arm]]) for c in kind if (c, arm) in words]),
             false_findings=interval(per_review(arm, "FALSE", kind)), false_share=interval(pairs, share_false),
             clean={w.lower(): interval(per_review(arm, w, clean)) for w in judge.WORDS["true"]})
@@ -106,7 +106,7 @@ def results(cases, reviews, key, said):
             for a, b in [((x, "high"), (y, "high")) for x, y in plan.AT_ONE_LEVEL] + [(v[1], v[0]) for v in levels.values()]}
     draws = {}
     for a in plan.ARMS:
-        draws[f"two of {name(a)} minus one"] = dict(less(either[a], one[a]), cost_ratio=2.0)
+        draws[f"two of {name(a)} minus one"] = dict(less(either[a], one[a]), cost_ratio=2.0, never_below=True)
         for b in plan.ARMS:
             ratio = 2 * price[a] / price[b]
             if a != b and 1 / plan.LIKE_COST <= ratio <= plan.LIKE_COST:
@@ -148,7 +148,7 @@ def tables(r):
     out += [f"| {n} | {told(a['findings'], 1)} | {told(a['false_findings'])} | {told(a['false_share'])} | "
             + " | ".join(told(a["clean"][w], 1) for w in ("true", "false", "unsure"))
             + f" | {told(a['recall_any_place'])} |" for n, a in r["arms"].items()]
-    word = lambda g: "yes" if g["found"] else "no, it holds zero"
+    word = lambda g: ("a second run cannot lower it" if g.get("never_below") else "yes" if g["found"] else "no, it holds zero")
     out += ["", "| Difference in recall | Gap | A difference found |", "| --- | --- | --- |"]
     out += [f"| {n} | {told(g['gap'])} | {word(g)} |" for n, g in r["gaps"].items()]
     out += ["", "| Two runs against one | Cost ratio | Gap | A difference found |", "| --- | --- | --- | --- |"]
