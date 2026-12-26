@@ -34,8 +34,8 @@ model = sys.argv[sys.argv.index("--model") + 1]; assert sys.argv[sys.argv.index(
 ids = re.findall(r"^\[(f[0-9a-f]{9})\]", text, re.M)
 with (here / "asked").open("a") as log: log.write(json.dumps([model, ids, text]) + "\n")
 if "and are FALSE" in text:
-    said = json.dumps([dict(path="app/pages.py", line=n, finding=f"decoy {n}", refuted_by=line) for n, line in
-        [(2, "count = len(rows) // size"), (3, "no such line"), (4, "for n in range(count):"), (9, "out = [rows]"), (1, "def pages(rows, size):")]])
+    said = json.dumps([dict(path="app/pages.py", line=n, finding=f"decoy {n} is wrong." + (" Fix: mend it.\n\nFailure scenario: always." if n != 12 else ""), refuted_by=line) for n, line in
+        [(2, "count = len(rows) // size"), (3, "no such line"), (4, "for n in range(count):"), (9, "out = [rows]"), (1, "def pages(rows, size):"), (12, "return out, first, last")]])
 elif "SAME:" in text: said = "\n".join(f"{i} SAME: x" for i in ids)
 else:
     ids = ids[:-1] if mode == "short" and len(ids) > 1 else ids
@@ -144,16 +144,24 @@ class Pool(unittest.TestCase):
             line = " ".join(claude)
             self.assertEqual(pool.main([str(out), str(clones), "--claude", line]), 0)
             key = {k["id"]: k for k in findings.read(out / "key.jsonl")}
-            # five were written: one quotes a line that is not there, one was judged true
+            # six were written: one quotes a line that is not there, one has not the form of a finding, one was judged true
             self.assertEqual(sum(k["decoy"] for k in key.values()), 3)
             blind = (out / "pool.jsonl").read_text()
             for tell in ("decoy\"", "review", "claude", "opus", "level", "\"run\"", "near"):
                 self.assertNotIn(tell, blind)
             self.assertEqual(score.main([str(out)]), 1)             # nothing is scored while a batch is owed
+            (pathlib.Path(tmp) / "mode").write_text("short")        # nor while a finding in one has no verdict
+            row = next(r for r in findings.read(out / "pool.jsonl") if r["question"] == "true")
+            (out / "judged").mkdir()
+            half = dict(verdicts={row["items"][0]["id"]: ["TRUE", "x"]}, cost=1.0, notes=[None], missing=[i["id"] for i in row["items"][1:]])
+            (out / "judged" / f"{row['batch']}.{plan.JUDGE}.json").write_text(json.dumps(half))
+            self.assertEqual(score.main([str(out)]), 1)
             self.assertFalse((out / "results.json").exists())
             self.assertEqual(judge.main([str(out), str(clones), "--budget", "0", "--claude", line]), 1)
             self.assertEqual(judge.main([str(out), str(clones), "--budget", "99", "--claude", line]), 0)
             self.assertEqual(score.main([str(out)]), 0)
+            whole = json.loads((out / "judged" / f"{row['batch']}.{plan.JUDGE}.json").read_text())
+            self.assertEqual((whole["missing"], whole["verdicts"][row["items"][0]["id"]]), ([], ["TRUE", "x"]))
             for model, _, text in map(json.loads, (pathlib.Path(tmp) / "asked").read_text().splitlines()):
                 shown = text.split("THE FINDINGS:")[-1]
                 self.assertNotRegex(shown, r"(?i)opus|sonnet|fable|xhigh")

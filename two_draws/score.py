@@ -168,21 +168,18 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("score", type=pathlib.Path)
     args = ap.parse_args(argv)
-    said, owed, missing = {(q, m): {} for q in judge.WORDS for m in (plan.JUDGE, plan.SECOND_JUDGE)}, 0, 0
+    said, owed = {(q, m): {} for q in judge.WORDS for m in (plan.JUDGE, plan.SECOND_JUDGE)}, 0
     for row, model in judge.wanted(read(args.score / "pool.jsonl")):
-        file = args.score / "judged" / f"{row['batch']}.{model}.json"
-        if not file.exists():
+        done = judge.earlier(args.score / "judged", row, model)
+        if done is None or done["missing"]:
             owed += 1
             continue
-        done = json.loads(file.read_text())
-        missing += len(done["missing"])
         said[row["question"], model] |= {i: word for i, (word, _) in done["verdicts"].items()}
     if owed:
         print(f"{owed} batches are not judged yet: no score is read before they are", file=sys.stderr)
         return 1
     cases = json.loads((args.score / "corpus.json").read_text())["cases"]
     out = results(cases, read(args.score / "reviews.jsonl"), read(args.score / "key.jsonl"), said)
-    out["no_verdict"] = missing
     (args.score / "results.json").write_text(json.dumps(out, indent=1) + "\n")
     (args.score / "results.md").write_text(tables(out))
     print(tables(out), end="")

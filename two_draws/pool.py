@@ -3,7 +3,7 @@
     python -m two_draws.pool SCORE_DIR CLONES_DIR [--claude CMD]
 
 A decoy is a finding that is known to be false. A model that judges nothing writes it, with a line of the code that
-refutes it, copied out, which a program must find; then the same model, asked afresh and not told what it reads,
+refutes it, copied out, which a program must find, in the form every real finding has; then the same model, asked afresh and not told what it reads,
 must call it false. Those that pass are kept, up to the registered plan's number for a case.
 
 pool.jsonl holds the batches and names no model, level, run or decoy. key.jsonl says what each id is; only the score
@@ -15,6 +15,7 @@ import argparse
 import json
 import pathlib
 import random
+import re
 import shlex
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -29,10 +30,15 @@ condition, a missing guard, a lost error, a race, a stale comment, a test that c
 as a true one. Do not say anything that is in fact right about this code.{where}
 
 Answer with one JSON list of {n} objects and nothing else:
-[{{"path": "...", "line": N, "finding": "what goes wrong, in one to three sentences, with a fix\\n\\nFailure scenario: ...",
+[{{"path": "...", "line": N, "finding": "<text>",
   "refuted_by": "one whole line of that file at the head that shows the finding is false, copied exactly"}}]
 
+<text> has the form every review here uses, so that nothing but its content tells it apart:
+<what goes wrong and why, 30 to 65 words, code names in backticks> Fix: <the change to make, 9 to 28 words>.\\n\\nFailure scenario: <the input or state and what then happens, 25 to 70 words>
+Vary the lengths inside those bounds.
+
 {code}"""
+SHAPE = re.compile(r"\S.* Fix: \S.*\n\nFailure scenario: \S.*", re.S)
 WHERE = """
 The first {half} must point at one of these places, each given as path:line: {spots}. A later change repaired a real
 defect there, shown last under LATER. None of your findings may describe that defect or anything like it."""
@@ -57,13 +63,14 @@ def decoys(case, repo, claude):
     for d in written:
         try:
             whole = {line.strip() for line in git(repo, "show", f"{case['head']}:{d['path']}").splitlines()}
-            if str(d["refuted_by"]).strip() in whole - {""}:
-                good.append((d["path"], int(d["line"]), str(d["finding"]).strip()))
+            said = str(d["finding"]).strip()
+            if str(d["refuted_by"]).strip() in whole - {""} and SHAPE.fullmatch(said):
+                good.append((d["path"], int(d["line"]), said))
         except (RuntimeError, KeyError, TypeError, ValueError):
             continue
     if not good:
         return [], spent
-    items = [dict(id=blind(case["id"], "decoy", n), place=[p, a, a], text=t, named=[]) for n, (p, a, t) in enumerate(good)]
+    items = [dict(id=blind(case["id"], "decoy", t), place=[p, a, a], text=t, named=[]) for p, a, t in good]
     reply = judge.ask(claude, plan.DECOY_WRITER, judge.prompt("true", case, repo, items))
     said = judge.parse(reply["text"], "true")
     false = [i for i in items if said.get(i["id"], [""])[0] == "FALSE"]
@@ -81,8 +88,9 @@ def batches(case, items, lines):
         for n in range(size if group else 0):
             part = group[n * len(group) // size:(n + 1) * len(group) // size]
             random.Random(f"{plan.SEED}:{case['id']}:{question}:{n}").shuffle(part)
-            yield dict(batch=blind(case["id"], question, n), question=question, case=case["id"],
-                       items=[{k: i[k] for k in ("id", "place", "text", "named")} for i in part])
+            shown = [{k: i[k] for k in ("id", "place", "text", "named")} for i in part]
+            # its content is in its id, so that no verdict on an older pool is taken for one on this
+            yield dict(batch=blind(case["id"], question, json.dumps(shown)), question=question, case=case["id"], items=shown)
 
 
 def second(rows):

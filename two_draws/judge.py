@@ -91,7 +91,7 @@ def code(repo, case, spots):
 def prompt(question, case, repo, items):
     spots = [s for i in items for s in [i["place"], *i["named"]] if s]
     shown = code(repo, case, spots) if question == "true" else (
-        f"EARLIER, titled {case['title']!r}:\n{diff(repo, case, set(case['lines']))}\n\n"
+        f"EARLIER, titled {case['title']!r}:\n{diff(repo, case, {*case['lines'], *(s[0] for s in spots)})}\n\n"
         f"LATER, titled {case['fix']['title']!r}:\n{diff(repo, case['fix'], set(case['lines']))}")
     listed = "\n\n".join(f"[{i['id']}] at {i['place'][0]}:{i['place'][1]}\n{i['text']}" if i["place"] else
                          f"[{i['id']}]\n{i['text']}" for i in items)
@@ -123,9 +123,15 @@ def ask(claude, model, text, level=plan.JUDGE_LEVEL):
     return dict(text="" if why else str(reply.get("result") or ""), cost=reply.get("total_cost_usd") or 0.0, why=why)
 
 
-def one(row, model, case, repo, claude):
-    """A batch judged: what an answer leaves out is asked once more, by itself."""
-    said, cost, notes = {}, 0.0, []
+def earlier(folder, row, model):
+    """What a judge has said about a batch so far, or None. It is done only when no finding is without a verdict."""
+    file = folder / f"{row['batch']}.{model}.json"
+    return json.loads(file.read_text()) if file.exists() else None
+
+
+def one(row, model, case, repo, claude, before=None):
+    """A batch judged: what an answer leaves out is asked once more, by itself, and again on the next run."""
+    said, cost, notes = (dict(before["verdicts"]), before["cost"], before["notes"]) if before else ({}, 0.0, [])
     for _ in range(2):
         left = [i for i in row["items"] if i["id"] not in said]
         if left:
@@ -160,16 +166,17 @@ def main(argv=None):
     for row, model in wanted(read(args.score / "pool.jsonl")):
         group = (model, row["question"])
         taken[group] = taken.get(group, 0) + 1
-        if (args.first is None or taken[group] <= args.first) and not (folder / f"{row['batch']}.{model}.json").exists():
-            todo.append((row, model))
+        before = earlier(folder, row, model)
+        if (args.first is None or taken[group] <= args.first) and (before is None or before["missing"]):
+            todo.append((row, model, before))
 
-    def work(pair):
-        row, model = pair
+    def work(item):
+        row, model, before = item
         if sum(spent) >= args.budget:
             return None
         case = cases[row["case"]]
-        done = one(row, model, case, clone(args.clones, case), args.claude)
-        spent.append(done["cost"])
+        done = one(row, model, case, clone(args.clones, case), args.claude, before)
+        spent.append(done["cost"] - (before["cost"] if before else 0))
         # an answer with no verdict is kept under another name: its cost counts, and the batch is asked again
         name = f"{row['batch']}.{model}" + ("" if done["verdicts"] else f".failed-{os.urandom(4).hex()}")
         (folder / f"{name}.json").write_text(json.dumps(done, indent=1) + "\n")
@@ -182,7 +189,7 @@ def main(argv=None):
         if rows:
             print(f"{model} {question}: {len(rows)} batches, {sum(len(d['verdicts']) for d in rows)} verdicts, "
                   f"{sum(len(d['missing']) for d in rows)} missing, ${sum(d['cost'] for d in rows):.2f} list")
-    owed = sum(1 for d in done if d is None or not d["verdicts"])
+    owed = sum(1 for d in done if d is None or d["missing"])
     print(f"{owed} batches owed; the judges have cost ${sum(spent):.2f} list in all")
     return 1 if owed else 0
 
