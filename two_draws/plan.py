@@ -37,3 +37,17 @@ def reviews_per_case():
 def prompt(base, head, level="<level>"):
     """A task holds it with the level open; the reviewer puts its arm's in. Both include flags on every arm: below `max` the command hides nits and older bugs on some models only."""
     return (f"/code-review {level} --include-nits --include-pre-existing --max-findings all {base}...{head}\n")
+
+
+# The scoring. The registration states the first three; the rest were fixed before the first finding was judged.
+NEAR_LINES = 10                  # a finding this close to a line the fix changed is matched by place
+JUDGE, SECOND_JUDGE = "claude-opus-5-6", "claude-fable-5-2"
+SECOND_SHARE = 5                 # the second judge reads one batch in this many
+DECOY_WRITER = "claude-sonnet-5-6"   # neither judge writes or checks a decoy
+JUDGE_LEVEL = "high"
+DECOYS = 4                       # at most, for each case; two of a bug case's lie where its fix is, if two there pass
+BATCH_FINDINGS = 20
+RESAMPLES = 10_000
+AT_ONE_LEVEL = (("claude-opus-5-6", "claude-sonnet-5-6"), ("claude-fable-5-2", "claude-opus-5-6"),
+                ("claude-fable-5-2", "claude-sonnet-5-6"))      # compared at `high`, the first minus the second
+LIKE_COST = 1.5                  # two runs of an arm stand beside one run of another that costs within this factor
